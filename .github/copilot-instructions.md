@@ -19,6 +19,9 @@ Project context Copilot should apply to every session in this repository.
 - Persist the user's bookmark array in `localStorage` under `monas-bookmarks`. Store each
   bookmark's original trimmed URL and locally generated `mona-` slug; browser storage is
   the source of truth across page reloads and browser restarts.
-- Keep all browser API usage, including `localStorage`, URL validation, DOM updates, and
-  clipboard access, inside the hydrated client-side `<script>` boundary of Astro components.
-  The static build and frontmatter must not access browser-only APIs.
+- Keep browser-only code behind a client-side boundary. For supported UI framework
+  components that need immediate browser-side behavior, use Astro's `client:load`
+  directive. Do not apply `client:load` to plain `.astro` components; they do not hydrate.
+  In plain Astro components, put browser API usage—including `localStorage`, URL validation,
+  DOM updates, and clipboard access—in a client-side `<script>` block. The static build
+  and frontmatter must not access browser-only APIs.
