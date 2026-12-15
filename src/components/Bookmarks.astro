@@ -1,39 +1,43 @@
 ---
 // Bookmark markup is rendered statically; browser-only behavior stays in the client script below.
 ---
-<form id="add-bookmark">
-  <div class="field">
-    <label for="url">Link to save</label>
-    <input
-      id="url"
-      name="url"
-      type="text"
-      inputmode="url"
-      autocomplete="off"
-      spellcheck="false"
-      placeholder="https://example.com"
-      required
-    />
+<section class="manager" aria-label="Bookmark manager">
+  <form id="add-bookmark">
+    <div class="field">
+      <label for="url">Link to save</label>
+      <input
+        id="url"
+        name="url"
+        type="text"
+        inputmode="url"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="example.com"
+        required
+      />
+    </div>
+    <button type="submit">Add bookmark</button>
+  </form>
+
+  <p id="bookmark-status" class="bookmark-status" role="status" aria-live="polite" hidden></p>
+
+  <p class="hint">Paste a URL to generate a short, shareable <code>mona-</code> slug.</p>
+
+  <p id="empty-state" class="empty">No bookmarks yet — add your first link above.</p>
+
+  <div id="list-header" hidden>
+    <h2 class="list-title">Saved bookmarks</h2>
+    <button id="clear-all" type="button" class="clear">Clear all</button>
   </div>
-  <button type="submit">Add bookmark</button>
-</form>
 
-<p id="bookmark-status" class="bookmark-status" role="status" aria-live="polite" hidden></p>
-
-<p class="hint">Paste a URL and select <strong>Add bookmark</strong> to generate its short <code>mona-</code> slug.</p>
-
-<p id="empty-state" class="empty">No bookmarks yet — add your first link above.</p>
-
-<div id="list-header" hidden>
-  <h2 class="list-title">Saved bookmarks</h2>
-  <button id="clear-all" type="button" class="clear">Clear all</button>
-</div>
-
-<ul id="bookmark-list" aria-label="Saved bookmarks" aria-live="polite">
-  <!-- Bookmarks render here in the browser. -->
-</ul>
+  <ul id="bookmark-list" aria-label="Saved bookmarks" aria-live="polite">
+    <!-- Bookmarks render here in the browser. -->
+  </ul>
+</section>
 
 <script>
+  import { BOOKMARK_SEPARATOR, generateSlug, normalizeUrl, parseBookmarks } from '../lib/bookmarks.mjs';
+
   type Bookmark = {
     url: string;
     slug: string;
@@ -49,7 +53,6 @@
   const status = document.getElementById('bookmark-status') as HTMLParagraphElement | null;
 
   let bookmarks: Bookmark[] = [];
-  let storageReadFailed = false;
 
   function showMessage(message: string, isError = false): void {
     if (!status) return;
@@ -61,24 +64,11 @@
     status.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   }
 
-  function isValidBookmark(value: unknown): value is Bookmark {
-    if (!value || typeof value !== 'object') return false;
-    const bookmark = value as Partial<Bookmark>;
-    return typeof bookmark.url === 'string' && typeof bookmark.slug === 'string';
-  }
-
   function loadBookmarks(): Bookmark[] {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (!saved) return [];
-      const parsed: unknown = JSON.parse(saved);
-      if (!Array.isArray(parsed) || !parsed.every(isValidBookmark)) {
-        throw new Error('Invalid bookmark data');
-      }
-      return parsed;
+      return parseBookmarks(localStorage.getItem(STORAGE_KEY));
     } catch {
-      storageReadFailed = true;
-      showMessage("Couldn't load saved bookmarks. Browser storage may be unavailable or the saved data may be invalid.", true);
+      showMessage("Couldn't load saved bookmarks. Browser storage may be unavailable.", true);
       return [];
     }
   }
@@ -94,30 +84,18 @@
   }
 
   function makeSlug(): string {
-    const characters = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-    const existing = new Set(bookmarks.map((bookmark) => bookmark.slug));
-
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      let value = '';
-      if (window.crypto?.getRandomValues) {
-        const bytes = new Uint32Array(4);
-        window.crypto.getRandomValues(bytes);
-        for (const byte of bytes) {
-          let remaining = byte;
-          for (let index = 0; index < 2; index += 1) {
-            value += characters[remaining % characters.length];
-            remaining = Math.floor(remaining / characters.length);
-          }
+    return generateSlug(
+      bookmarks.map((bookmark) => bookmark.slug),
+      () => {
+        const bytes = new Uint8Array(4);
+        try {
+          if (window.crypto?.getRandomValues) return window.crypto.getRandomValues(bytes);
+        } catch {
+          // Use the local fallback if browser cryptography is unavailable.
         }
-      } else {
-        value = Math.random().toString(36).slice(2, 8);
-      }
-
-      const slug = `mona-${value.slice(0, 6)}`;
-      if (!existing.has(slug)) return slug;
-    }
-
-    return `mona-${Date.now().toString(36)}`;
+        return bytes.map(() => Math.floor(Math.random() * 256));
+      },
+    );
   }
 
   async function copyUrl(url: string, button: HTMLButtonElement): Promise<void> {
@@ -175,6 +153,11 @@
       badge.className = 'slug';
       badge.textContent = bookmark.slug;
 
+      const separator = document.createElement('span');
+      separator.className = 'separator';
+      separator.textContent = BOOKMARK_SEPARATOR;
+      separator.setAttribute('aria-hidden', 'true');
+
       const copyButton = document.createElement('button');
       copyButton.className = 'copy';
       copyButton.type = 'button';
@@ -183,12 +166,12 @@
         void copyUrl(bookmark.url, copyButton);
       });
 
-      item.append(link, badge, copyButton);
+      item.append(link, separator, badge, copyButton);
       list.appendChild(item);
     }
 
     const hasBookmarks = bookmarks.length > 0;
-    emptyState.hidden = hasBookmarks || storageReadFailed;
+    emptyState.hidden = hasBookmarks;
     listHeader.hidden = !hasBookmarks;
   }
 
@@ -196,18 +179,9 @@
     event.preventDefault();
     if (!urlInput) return;
 
-    const url = urlInput.value.trim();
-    if (!url) {
-      urlInput.setCustomValidity('Enter a URL to save.');
-      urlInput.reportValidity();
-      return;
-    }
-
+    let url: string;
     try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error('Unsupported protocol');
-      }
+      url = normalizeUrl(urlInput.value);
     } catch {
       urlInput.setCustomValidity('Enter a valid http:// or https:// URL.');
       urlInput.reportValidity();
@@ -219,7 +193,6 @@
     if (!saveBookmarks(nextBookmarks)) return;
 
     bookmarks = nextBookmarks;
-    storageReadFailed = false;
     renderBookmarks();
     form.reset();
     urlInput.focus();
@@ -241,7 +214,6 @@
     }
 
     bookmarks = [];
-    storageReadFailed = false;
     renderBookmarks();
     showMessage('All bookmarks cleared.');
   });
@@ -249,3 +221,67 @@
   bookmarks = loadBookmarks();
   renderBookmarks();
 </script>
+
+<style>
+  .manager {
+    padding: clamp(1rem, 4vw, 1.5rem);
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    background: color-mix(in srgb, Canvas 96%, var(--accent));
+    box-shadow: 0 1rem 2.5rem rgb(0 0 0 / 8%);
+  }
+
+  form {
+    align-items: stretch;
+    margin: 0 0 0.75rem;
+  }
+
+  .field { flex-basis: 100%; }
+  input { min-height: 3rem; }
+  form button { min-height: 3rem; }
+  .hint { margin-bottom: 1.25rem; }
+  .bookmark-status { border-radius: 0.25rem; }
+
+  #list-header {
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+  }
+
+  ul { margin-top: 0.75rem; }
+
+  li.bookmark {
+    gap: 0.5rem;
+    padding: 0.75rem;
+    background: color-mix(in srgb, Canvas 98%, var(--accent));
+  }
+
+  .bookmark .url {
+    min-width: 0;
+    font-weight: 600;
+  }
+
+  .separator {
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .bookmark .slug {
+    font-family: var(--font-body);
+    font-size: 0.85rem;
+    padding: 0.15rem 0.5rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+
+  .empty {
+    padding: 1.25rem;
+    border-radius: 0.75rem;
+  }
+
+  @media (min-width: 34rem) {
+    form { flex-wrap: nowrap; }
+    .field { flex-basis: auto; }
+  }
+</style>
